@@ -302,6 +302,7 @@ td{padding:10px;border-bottom:1px solid var(--border);}
       <button class="btn btn-outline-accent" onclick="showView('lancar')">➕ Lançar Serviço</button>
       <button class="btn btn-outline-muted" onclick="editarSenhaGestor()">🔑 Minha Senha</button>
       <button class="btn btn-outline-success" onclick="exportarExcel()">⬇️ Exportar Excel</button>
+      <button class="btn btn-outline-success" onclick="abrirImportar()">⬆️ Importar Planilha</button>
       <button class="btn btn-outline-accent2" onclick="abrirConfiguracoes()">⚙️ Configurações</button>
     </div>
 
@@ -435,6 +436,18 @@ td{padding:10px;border-bottom:1px solid var(--border);}
         <div>
           <label class="lbl">Buscar por Nº OS</label>
           <input id="fil-os" class="input" placeholder="Ex: 1042" oninput="renderTabela()"/>
+        </div>
+        <div>
+          <label class="lbl">Valor do conserto</label>
+          <input id="fil-valor" class="input" inputmode="decimal" placeholder="Ex: 150,00" oninput="renderTabela()"/>
+        </div>
+        <div>
+          <label class="lbl">Situação</label>
+          <select id="fil-sit" class="input" onchange="renderTabela()">
+            <option value="todos">Todos</option>
+            <option value="ativos">Ativos</option>
+            <option value="cancelados">Cancelados</option>
+          </select>
         </div>
       </div>
     </div>
@@ -599,6 +612,38 @@ td{padding:10px;border-bottom:1px solid var(--border);}
   </div>
 </div>
 
+<!-- Modal Importar Planilha -->
+<div id="modal-importar" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:#000000bb;z-index:9999;overflow-y:auto;">
+  <div style="max-width:960px;margin:40px auto;padding:16px;">
+    <div class="card">
+      <div style="font-family:sans-serif;font-weight:700;font-size:15px;margin-bottom:8px;color:var(--accent);">⬆️ Importar serviços de planilha</div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:16px;">
+        Aceita a planilha exportada pelo sistema ou o modelo (.xlsx, .xls ou .csv). Obrigatórios: <b>Data</b>, <b>Aparelho</b> e o técnico
+        (coluna <b>Tecnico</b>, nome da aba ou a opção abaixo). Colunas de cálculo (Total Pecas, NFS, Resultado) são ignoradas e recalculadas pelo sistema.
+        O.S. numérica já usada e serviços que já existem não são importados.
+        <a href="#" onclick="baixarModeloImportar();return false;" style="color:var(--accent);">Baixar modelo</a>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+        <div style="flex:1;min-width:220px;">
+          <label class="lbl">Técnico das linhas sem técnico</label>
+          <select id="imp-tec" class="input" onchange="if(el('imp-arquivo').files[0]) lerPlanilhaImportar()"></select>
+        </div>
+        <div style="flex:1;min-width:220px;">
+          <label class="lbl">Arquivo</label>
+          <input id="imp-arquivo" type="file" class="input" accept=".xlsx,.xls,.csv" onchange="lerPlanilhaImportar()"/>
+        </div>
+      </div>
+      <div id="imp-msg" style="font-size:12px;margin-bottom:10px;"></div>
+      <div id="imp-resumo" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"></div>
+      <div id="imp-tabela" style="overflow-x:auto;max-height:50vh;overflow-y:auto;margin-bottom:16px;"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button id="imp-btn" class="btn btn-accent" disabled>Importar</button>
+        <button class="btn btn-outline-muted" onclick="fecharImportar()">Cancelar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Modal Editar Dados Técnico -->
 <div id="modal-tec-info" class="modal-overlay" style="position:fixed;top:0;left:0;width:100%;height:100%;background:#000000bb;z-index:9999;overflow-y:auto;">
   <div style="max-width:480px;margin:60px auto;padding:16px;">
@@ -707,12 +752,28 @@ async function sbFetch(path, opts={}){
   if(opts.prefer) headers["Prefer"] = opts.prefer;
   if(opts.headers) Object.assign(headers, opts.headers);
   const res = await fetch(SB_URL+path, {method:opts.method||"GET", headers, body:opts.body||undefined});
-  if(!res.ok){console.error("Supabase:",res.status,await res.text());return {__error:true,status:res.status};}
+  if(!res.ok){
+    const raw=await res.text();
+    console.error("Supabase:",res.status,raw);
+    let j=null; try{j=JSON.parse(raw);}catch{}
+    return {__error:true,status:res.status,code:(j&&j.code)||"",msg:(j&&(j.message||j.error_description||j.msg))||raw||"",raw};
+  }
   const txt = await res.text(); return txt?JSON.parse(txt):{__ok:true};
 }
 
 async function dbCarregarServicos(){
-  const data = await sbFetch("/rest/v1/servicos?select=*&order=criado_em.desc");
+  // O Supabase devolve no máximo 1000 linhas por consulta: busca em páginas até trazer todos os serviços
+  let data=[];
+  const vistos=new Set();
+  for(let off=0, pag=0; pag<1000; pag++){
+    const pg=await sbFetch(`/rest/v1/servicos?select=*&order=criado_em.desc,id.desc&limit=1000&offset=${off}`);
+    if(!Array.isArray(pg)){ console.error("Falha ao carregar serviços (posição "+off+")",pg); if(off===0) return; break; }
+    const novos=pg.filter(r=>!vistos.has(r.id));
+    if(novos.length===0) break;          // fim da lista (ou servidor repetindo a mesma página)
+    novos.forEach(r=>vistos.add(r.id));
+    data=data.concat(novos);
+    off+=pg.length;
+  }
   if(data) SERVICOS = data.map(r=>({
     id:String(r.id), _dbId:r.id,
     tecId:r.tec_id, tecNome:r.tec_nome,
@@ -726,8 +787,8 @@ async function dbCarregarServicos(){
   }));
 }
 
-async function dbSalvar(entry){
-  const row={tec_id:entry.tecId,tec_nome:entry.tecNome,data:entry.data,os:entry.os,
+function rowServico(entry){
+  return {tec_id:entry.tecId,tec_nome:entry.tecNome,data:entry.data,os:entry.os,
     aparelho:entry.aparelho,defeito:entry.defeito,mao_de_obra:entry.maoDeObra,
     peca1nome:entry.peca1nome,peca1valor:entry.peca1valor,
     peca2nome:entry.peca2nome,peca2valor:entry.peca2valor,
@@ -735,6 +796,10 @@ async function dbSalvar(entry){
     obs:entry.obs,data_conserto:entry.dataConserto||"",cancelado:entry.cancelado||false,criado_em:entry.criadoEm,
     iss_percent: entry.issPercent != null ? entry.issPercent : ISS_PERCENT
   };
+}
+
+async function dbSalvar(entry){
+  const row=rowServico(entry);
   if(entry._dbId){
     await sbFetch("/rest/v1/servicos?id=eq."+entry._dbId,{method:"PATCH",prefer:"return=minimal",body:JSON.stringify(row)});
     return entry._dbId;
@@ -837,7 +902,7 @@ function calcResultado(srv, profile){
 }
 async function dbCarregarUsuarios(){
   const data = await sbFetch("/rest/v1/usuarios?select=*");
-  if(data && data.length>0){
+  if(Array.isArray(data) && data.length>0){
     // Merge DB data into USERS (keep password from local, update extras from DB)
     // Build USERS entirely from DB
     USERS = data.map(d=>{
@@ -858,14 +923,46 @@ async function dbCarregarUsuarios(){
   }
 }
 
+// Texto legível para uma resposta de erro do banco
+function msgErroBanco(r){
+  if(!r) return "sem resposta do banco";
+  if(r.__error){
+    if(!r.status) return "sem conexão com o servidor";
+    if(r.status===401||r.status===403||r.code==="42501") return "sem permissão no banco"+(r.msg?" ("+r.msg+")":"");
+    return "erro "+r.status+(r.msg?": "+r.msg:"");
+  }
+  return "resposta inesperada do banco";
+}
+
+// Grava o usuário no banco: atualiza se já existir; se não existir, insere.
+// Retorna {ok:true} ou {ok:false,msg:"..."} — nunca falha em silêncio.
 async function dbSalvarUsuario(u){
-  if(!u||!u.id) return;
+  if(!u||!u.id) return {ok:false,msg:"usuário inválido"};
   const row={id:u.id, nome:u.name||u.id, nomecompleto:u.nomecompleto||"", email:u.email||"", profile:u.profile||"tec", password:u.password||""};
-  await sbFetch("/rest/v1/usuarios?id=eq."+u.id,{
-    method:"PATCH",
-    prefer:"return=minimal",
-    body:JSON.stringify(row)
-  });
+  try{
+    // 1) Já existe? Então atualiza (o banco devolve as linhas atingidas)
+    const campos={...row}; delete campos.id;
+    const up=await sbFetch("/rest/v1/usuarios?id=eq."+encodeURIComponent(u.id),{
+      method:"PATCH", prefer:"return=representation", body:JSON.stringify(campos)
+    });
+    if(up&&up.__error) return {ok:false,msg:msgErroBanco(up)};
+    if(Array.isArray(up)&&up.length>0) return {ok:true};
+    // 2) Nenhuma linha atingida: é um usuário novo, então insere
+    const body={...row};
+    for(let i=0;i<4;i++){
+      const ins=await sbFetch("/rest/v1/usuarios",{method:"POST",prefer:"return=representation",body:JSON.stringify(body)});
+      if(!ins.__error) return (Array.isArray(ins)&&ins.length>0)?{ok:true}:{ok:false,msg:"o banco não confirmou o cadastro"};
+      // Coluna obrigatória (NOT NULL) que o app não preenche: grava vazio e tenta de novo
+      const m=/null value in column "([^"]+)"/.exec(ins.msg||"");
+      if(ins.code==="23502"&&m&&!(m[1] in body)){ body[m[1]]=""; continue; }
+      if(ins.code==="23505") return {ok:false,msg:"o usuário já existe no banco, mas o banco não permitiu atualizá-lo (falta a política de UPDATE na tabela usuarios)"};
+      return {ok:false,msg:msgErroBanco(ins)};
+    }
+    return {ok:false,msg:"o banco recusou o cadastro"};
+  }catch(e){
+    console.error("dbSalvarUsuario:",e);
+    return {ok:false,msg:"sem conexão com o servidor"};
+  }
 }
 
 async function dbExcluirUsuario(id){
@@ -1402,13 +1499,36 @@ function renderChart(){
   }).join("");
 }
 
+// Tipo do aparelho sem a especificação ("TV — Samsung 55'" → "TV")
+function aparelhoBase(ap){
+  const a=String(ap||"");
+  const i=a.indexOf(" — ");
+  return (i>-1?a.substring(0,i):a).trim();
+}
+
+// Valor digitado no filtro ("150", "150,00", "R$ 1.234,50") → número; vazio ou inválido → null
+function valorFiltro(v){
+  let t=String(v||"").replace(/R\$/gi,"").replace(/\s/g,"");
+  if(!t) return null;
+  if(t.includes(",")) t=t.replace(/\./g,"").replace(",",".");
+  else if(/^\d{1,3}(\.\d{3})+$/.test(t)) t=t.replace(/\./g,"");
+  const n=Number(t);
+  return isNaN(n)?null:n;
+}
+
 function getFiltrados(){
   const ft=el("fil-tec").value, fa=el("fil-ap").value,
     fi=el("fil-ini").value, ff=el("fil-fim").value;
+  const fs=el("fil-sit")?el("fil-sit").value:"todos";
+  const faN=String(fa).trim().toLowerCase();
   const buscaOs=(el("fil-os")?el("fil-os").value.trim().toLowerCase():"");
+  const buscaValor=valorFiltro(el("fil-valor")?el("fil-valor").value:"");
   return SERVICOS.filter(s=>{
+    if(buscaValor!==null&&Math.abs((Number(s.maoDeObra)||0)-buscaValor)>0.005)return false;
     if(ft!=="todos"&&s.tecId!==ft)return false;
-    if(fa!=="todos"&&s.aparelho!==fa)return false;
+    if(fa!=="todos"&&aparelhoBase(s.aparelho).toLowerCase()!==faN)return false;
+    if(fs==="ativos"&&s.cancelado)return false;
+    if(fs==="cancelados"&&!s.cancelado)return false;
     if(fi&&s.data<fi)return false;
     if(ff&&s.data>ff)return false;
     if(buscaOs&&!String(s.os||"").toLowerCase().includes(buscaOs))return false;
@@ -1427,26 +1547,63 @@ function getLabelIntervalo(){
   return "Semana Atual";
 }
 
+// Opções que ficam fora dos totais principais do cabeçalho e ganham linha própria.
+// Opções cadastradas depois no gerenciador contam nos totais principais, como um serviço comum.
+const OPCOES_CABECALHO_SEPARADO = ["Atendimento","Extra","Gorjeta"];
+
+// Opção separada do serviço (Atendimento, Extra ou Gorjeta); null se não for uma delas
+function opcaoExtraDe(s){
+  const cands=[aparelhoBase(s.aparelho), s.aparelho, s.defeito].map(v=>String(v||"").toLowerCase().trim());
+  for(const c of cands){
+    const o=OPCOES_CABECALHO_SEPARADO.find(o=>o.toLowerCase()===c);
+    if(c&&o) return o;
+  }
+  return null;
+}
+function isOpcaoExtra(s){ return opcaoExtraDe(s)!==null; }
+
+// Linha do cabeçalho com os totais de Atendimento, Extra e Gorjeta (somente serviços não cancelados)
+function htmlTotaisExtras(lista){
+  const grupos={};
+  lista.forEach(s=>{
+    if(s.cancelado) return;
+    const o=opcaoExtraDe(s); if(!o) return;
+    if(!grupos[o]) grupos[o]={qtd:0,valor:0};
+    grupos[o].qtd++; grupos[o].valor+=s.maoDeObra||0;
+  });
+  const nomes=OPCOES_CABECALHO_SEPARADO.filter(o=>grupos[o]);
+  if(!nomes.length) return "";
+  const qtd=nomes.reduce((a,o)=>a+grupos[o].qtd,0), valor=nomes.reduce((a,o)=>a+grupos[o].valor,0);
+  return `<div style="margin-top:6px;">⭐ Extras:
+    ${nomes.map(o=>`&nbsp;${escHtml(o)}: ${grupos[o].qtd} · <span style="font-weight:700;">${fmt(grupos[o].valor)}</span>`).join(" &nbsp;|")}
+    &nbsp;|&nbsp; Total: ${qtd} · <span style="color:var(--success);font-weight:700;">${fmt(valor)}</span></div>`;
+}
+
 function renderTabela(){
   renderKpis(); renderChart(); renderChartReceber(); renderChartPecas(); renderChartIss(); renderLiqReceber(); renderChartAparelho();
   const filtrados=getFiltrados();
-  el("tab-count").textContent=filtrados.length;
-  const mo=filtrados.reduce((a,s)=>a+s.maoDeObra,0);
+  // Atendimento, Extra e Gorjeta ficam fora do contador, dos aparelhos consertados, do valor do conserto e do A Receber
+  const filtradosSemExtras=filtrados.filter(s=>!isOpcaoExtra(s));
+  el("tab-count").textContent=filtradosSemExtras.length;
+  // Totais do resumo: valor do conserto só dos ativos; peças e A Receber incluem os cancelados
+  const filtradosAtivosAdm=filtrados.filter(s=>!s.cancelado);
+  const ativosSemExtras=filtradosSemExtras.filter(s=>!s.cancelado);
+  const mo=ativosSemExtras.reduce((a,s)=>a+s.maoDeObra,0);
   const pcs=filtrados.reduce((a,s)=>a+totalPecas(s),0);
-  const totalRec=filtrados.reduce((a,s)=>{
+  const totalRec=filtradosSemExtras.reduce((a,s)=>{
     const tUser=USERS.find(u=>u.id===s.tecId);
     const profile=tUser?tUser.profile||"tec":"tec";
     return a+calcReceber(s,profile);
   },0);
-  const filtradosAtivosAdm=filtrados.filter(s=>!s.cancelado);
   const filtradosCanceladosAdm=filtrados.filter(s=>s.cancelado);
   const qtdPecasAdm=filtradosAtivosAdm.reduce((a,s)=>{if(s.peca1nome)a++;if(s.peca2nome)a++;if(s.peca3nome)a++;return a;},0);
   el("tab-totais").innerHTML=`Valor do Conserto: <span style="color:var(--success);font-weight:700;">${fmt(mo)}</span>
     &nbsp;Peças: <span style="font-weight:700;">${fmt(pcs)}</span>
-    &nbsp;📦 ${filtradosAtivosAdm.length} aparelhos consertados
+    &nbsp;📦 ${ativosSemExtras.length} aparelhos consertados
     ${filtradosCanceladosAdm.length>0?`&nbsp;<span style="color:var(--danger);">❌ ${filtradosCanceladosAdm.length} cancelado${filtradosCanceladosAdm.length!==1?"s":""}</span>`:""}
     &nbsp;🔩 ${qtdPecasAdm} peça${qtdPecasAdm!==1?"s":""} usada${qtdPecasAdm!==1?"s":""}
     &nbsp;<span style="color:var(--accent);font-weight:700;">💰 A Receber: ${fmt(totalRec)}</span>
+    ${htmlTotaisExtras(filtrados)}
 `;
 
   if(filtrados.length===0){
@@ -1911,11 +2068,12 @@ async function salvarSenhaGestor(){
   if(!nova){err.textContent="Nova senha não pode ser vazia."; err.style.display="block"; return;}
   if(nova!==conf){err.textContent="As senhas não coincidem."; err.style.display="block"; return;}
   err.style.display="none";
+  const rs=await dbSalvarUsuario({...admin,password:nova});
+  if(!rs.ok){err.textContent="Não foi possível salvar no banco: "+rs.msg+"."; err.style.display="block"; return;}
   USERS=USERS.map(u=>u.id===ME.id?{...u,password:nova}:u);
   ME={...ME,password:nova};
   sessionStorage.setItem("toledo_me",JSON.stringify(ME));
   saveUsers(USERS);
-  await dbSalvarUsuario(ME);
   document.getElementById("sg-ok").classList.remove("hidden");
   setTimeout(()=>fecharModalSenhaGestor(),1500);
 }
@@ -1961,7 +2119,9 @@ function renderGLista(){
   }).join("");
 }
 
+let _salvandoTec=false;
 async function adicionarTec(){
+  if(_salvandoTec) return;
   const nome=el("g-nome").value.trim(), senha=el("g-senha").value.trim();
   el("g-err").textContent=""; el("g-ok").textContent="";
   if(!nome||!senha){el("g-err").textContent="Preencha nome e senha.";return;}
@@ -1971,9 +2131,24 @@ async function adicionarTec(){
   const nomecompleto=el("g-nomecompleto")?el("g-nomecompleto").value.trim():"";
   const email=el("g-email").value.trim();
   const novoUser={id,name:nome,password:senha,role:"tec",profile,nomecompleto,email};
-  USERS=[...USERS,novoUser];
+  // Primeiro grava no banco; só aparece na lista se o banco confirmar
+  _salvandoTec=true;
+  el("g-ok").textContent="Salvando...";
+  const r=await dbSalvarUsuario(novoUser);
+  _salvandoTec=false;
+  el("g-ok").textContent="";
+  if(!r.ok){
+    el("g-err").textContent=`Não foi possível cadastrar "${nome}": ${r.msg}.`;
+    return;
+  }
+  // Relê do banco: a lista passa a mostrar exatamente o que está gravado
+  try{ await dbCarregarUsuarios(); }
+  catch(e){ el("g-err").textContent=`"${nome}" foi gravado, mas não foi possível atualizar a lista (sem conexão). Recarregue a página.`; return; }
+  if(!USERS.find(u=>u.id===id)){
+    el("g-err").textContent=`O banco aceitou o cadastro de "${nome}", mas ele não apareceu na leitura. Verifique a permissão de leitura (SELECT) da tabela usuarios.`;
+    return;
+  }
   saveUsers(USERS);
-  await dbSalvarUsuario(novoUser);
   el("g-nome").value=""; el("g-senha").value="";
   if(el("g-nomecompleto")) el("g-nomecompleto").value="";
   el("g-email").value="";
@@ -2013,10 +2188,12 @@ async function salvarInfoTec(){
   const id=document.getElementById("modal-tec-id").value;
   const nc=document.getElementById("modal-tec-nc")?document.getElementById("modal-tec-nc").value.trim():"";
   const em=document.getElementById("modal-tec-em").value.trim();
-  USERS=USERS.map(u=>u.id===id?{...u,nomecompleto:nc,email:em}:u);
+  const atual=USERS.find(u=>u.id===id); if(!atual)return;
+  const atualizado={...atual,nomecompleto:nc,email:em};
+  const rs=await dbSalvarUsuario(atualizado);
+  if(!rs.ok){alert("Não foi possível salvar no banco: "+rs.msg+".");return;}
+  USERS=USERS.map(u=>u.id===id?atualizado:u);
   saveUsers(USERS);
-  const u=USERS.find(u=>u.id===id);
-  await dbSalvarUsuario(u);
   if(ME&&ME.id===id){
     ME={...ME,nomecompleto:nc,email:em};
     sessionStorage.setItem("toledo_me",JSON.stringify(ME));
@@ -2047,9 +2224,11 @@ async function confirmarAlterarSenha(){
   const err=document.getElementById("modal-senha-tec-err");
   if(!nova){err.textContent="Senha não pode ser vazia.";err.style.display="block";return;}
   err.style.display="none";
+  const atual=USERS.find(u=>u.id===id); if(!atual)return;
+  const rs=await dbSalvarUsuario({...atual,password:nova});
+  if(!rs.ok){err.textContent="Não foi possível salvar no banco: "+rs.msg+"."; err.style.display="block"; return;}
   USERS=USERS.map(u=>u.id===id?{...u,password:nova}:u);
   saveUsers(USERS);
-  await dbSalvarUsuario(USERS.find(u=>u.id===id));
   document.getElementById("modal-senha-tec-ok").classList.remove("hidden");
   setTimeout(()=>{
     document.getElementById("modal-senha-tec").style.setProperty("display","none","important");
@@ -2244,6 +2423,325 @@ function _doExport(){
   const filTec=el("fil-tec").value;
   const nomeTec=filTec!=="todos"?(tecs().find(t=>t.id===filTec)?.name||"Todos"):"Todos";
   XLSX.writeFile(wb,`Toledo_${nomeTec}_${hojeF}.xlsx`,{cellStyles:true, bookSST:false});
+}
+
+// ── Importar planilha ─────────────────────────────────────────────────────────
+let IMP_LINHAS = [];   // linhas lidas da planilha, já validadas
+const IMP_MOSTRAR = 300; // máximo de linhas exibidas na prévia
+
+function comXLSX(fn){
+  if(typeof XLSX!=="undefined") return fn();
+  const sc=document.createElement("script");
+  sc.src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js";
+  sc.onload=()=>fn();
+  sc.onerror=()=>alert("Nao foi possivel carregar a biblioteca. Verifique sua conexao.");
+  document.head.appendChild(sc);
+}
+
+function escHtml(v){
+  return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+function abrirImportar(){
+  IMP_LINHAS=[];
+  el("imp-arquivo").value="";
+  el("imp-tec").innerHTML='<option value="">Usar a coluna "Tecnico" da planilha</option>'+
+    tecs().map(t=>`<option value="${escHtml(t.id)}">${escHtml(t.name)}</option>`).join("");
+  el("imp-resumo").innerHTML="";
+  el("imp-tabela").innerHTML="";
+  el("imp-msg").textContent="";
+  el("imp-msg").className="";
+  const btn=el("imp-btn"); btn.disabled=true; btn.textContent="Importar"; btn.onclick=confirmarImportar;
+  el("modal-importar").style.display="block";
+}
+function fecharImportar(){ el("modal-importar").style.display="none"; }
+
+// Texto sem acentos, minúsculo e sem pontuação (para comparar cabeçalhos e nomes)
+function impNorm(s){
+  return String(s==null?"":s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9%]+/g," ").trim();
+}
+
+// Identifica o campo de cada coluna pelo texto do cabeçalho
+function impCampo(cab){
+  const n=impNorm(cab);
+  if(!n) return null;
+  let m;
+  if(["tecnico","tec","tecnico responsavel","nome do tecnico"].includes(n)) return {k:"tec"};
+  if(["data do conserto","data conserto","data de conserto"].includes(n)) return {k:"dataConserto"};
+  if(["data","data de entrada","data entrada","data do servico","data servico"].includes(n)) return {k:"data"};
+  if(n==="aparelho"||n==="equipamento") return {k:"aparelho"};
+  if(["descricao","defeito","servico","descricao do servico","descricao defeito"].includes(n)) return {k:"defeito"};
+  if(["o s","os","ordem de servico","n o s","no os","numero os","n os"].includes(n)) return {k:"os"};
+  if(["valor do conserto","valor conserto","mao de obra","valor"].includes(n)) return {k:"maoDeObra"};
+  if((m=n.match(/^valor (?:da )?peca ([123])$/))) return {k:"peca"+m[1]+"valor"};
+  if((m=n.match(/^(?:nome (?:da )?)?peca ([123])$/))) return {k:"peca"+m[1]+"nome"};
+  if(["observacoes","observacao","obs"].includes(n)) return {k:"obs"};
+  if(n==="cancelado") return {k:"cancelado"};
+  if(n==="iss"||n==="iss %") return {k:"iss"};
+  if(n.startsWith("valor nfs")){
+    // Ex.: "Valor NFS (−6%)": o ISS usado no serviço vem do próprio cabeçalho
+    const p=String(cab).match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if(p) return {k:"issCab", v:Number(p[1].replace(",","."))};
+  }
+  return null; // colunas de cálculo (#, Total Pecas, Resultado...) são ignoradas
+}
+
+function impNum(v){
+  if(v==null||v==="") return 0;
+  if(typeof v==="number") return v;
+  let s=String(v).replace(/R\$/gi,"").replace(/\s/g,"");
+  if(!s||s==="-") return 0;
+  if(s.includes(",")) s=s.replace(/\./g,"").replace(",",".");
+  else if(/^-?\d{1,3}(\.\d{3})+$/.test(s)) s=s.replace(/\./g,"");
+  const n=Number(s);
+  return isNaN(n)?NaN:n;
+}
+
+// Converte data da planilha (número do Excel, dd/mm/aaaa ou aaaa-mm-dd) para aaaa-mm-dd
+function impData(v){
+  if(v==null||v==="") return "";
+  const ok=(y,m,d)=>{
+    if(y<100) y+=2000;
+    const dt=new Date(y,m-1,d);
+    if(dt.getFullYear()!==y||dt.getMonth()!==m-1||dt.getDate()!==d) return null;
+    return `${y}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+  };
+  if(typeof v==="number"){
+    const p=XLSX.SSF.parse_date_code(v);
+    return p?ok(p.y,p.m,p.d):null;
+  }
+  const s=String(v).trim();
+  let m;
+  if((m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})$/))) return ok(+m[3],+m[2],+m[1]);
+  if((m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return ok(+m[1],+m[2],+m[3]);
+  return null;
+}
+
+function impAcharTec(nome){
+  const n=impNorm(nome); if(!n) return null;
+  return tecs().find(t=>impNorm(t.name)===n||(t.nomecompleto&&impNorm(t.nomecompleto)===n))||null;
+}
+
+function lerPlanilhaImportar(){
+  const f=el("imp-arquivo").files[0];
+  if(!f) return;
+  el("imp-msg").textContent="Lendo planilha...";
+  el("imp-msg").className="";
+  comXLSX(()=>{
+    const rd=new FileReader();
+    rd.onload=ev=>{
+      try{
+        const bytes=new Uint8Array(ev.target.result);
+        let wb;
+        if(/\.csv$/i.test(f.name)){
+          // CSV: UTF-8 ou o padrão do Excel brasileiro (Windows-1252); valores lidos como texto
+          let txt;
+          try{ txt=new TextDecoder("utf-8",{fatal:true}).decode(bytes); }
+          catch{ txt=new TextDecoder("windows-1252").decode(bytes); }
+          wb=XLSX.read(txt.replace(/^\uFEFF/,""),{type:"string",raw:true});
+        } else {
+          wb=XLSX.read(bytes,{type:"array"});
+        }
+        processarPlanilha(wb);
+      }catch(e){
+        console.error(e);
+        el("imp-msg").textContent="Não foi possível ler o arquivo. Use uma planilha .xlsx, .xls ou .csv.";
+        el("imp-msg").className="alert-err";
+      }
+    };
+    rd.readAsArrayBuffer(f);
+  });
+}
+
+function processarPlanilha(wb){
+  const tecPadrao=el("imp-tec").value?tecs().find(t=>t.id===el("imp-tec").value):null;
+  // Se houver a aba "Todos os Servicos" (planilha exportada pelo app), só ela é lida, para não duplicar as abas por técnico
+  let abas=wb.SheetNames;
+  const todos=abas.find(n=>impNorm(n)==="todos os servicos");
+  if(todos) abas=[todos];
+
+  const linhas=[];
+  abas.forEach(aba=>{
+    const dados=XLSX.utils.sheet_to_json(wb.Sheets[aba],{header:1,raw:true,defval:""});
+    // Cabeçalho: primeira linha (até a 10ª) que tenha Data e Aparelho
+    let hi=-1, mapa=null;
+    for(let i=0;i<Math.min(dados.length,10);i++){
+      const mp=dados[i].map(impCampo);
+      const ks=mp.filter(Boolean).map(x=>x.k);
+      if(ks.includes("data")&&ks.includes("aparelho")){hi=i;mapa=mp;break;}
+    }
+    if(hi<0) return;
+    const tecAba=todos?null:impAcharTec(aba);
+    for(let i=hi+1;i<dados.length;i++){
+      const lin=dados[i];
+      const v={}; let issCab=null;
+      mapa.forEach((c,j)=>{
+        if(!c) return;
+        const x=lin[j];
+        if(c.k==="issCab"){ if(x!==""&&x!=null) issCab=c.v; return; }
+        if(v[c.k]===undefined||v[c.k]==="") v[c.k]=x;
+      });
+      const vazio=["data","aparelho","defeito","os","maoDeObra","tec"].every(k=>v[k]===undefined||String(v[k]).trim()==="");
+      if(vazio) return;
+      linhas.push(montarLinhaImport(v,issCab,aba,i+1,tecAba,tecPadrao));
+    }
+  });
+
+  marcarDuplicadasImport(linhas);
+  IMP_LINHAS=linhas;
+  renderPreviaImport(abas);
+}
+
+function montarLinhaImport(v,issCab,aba,numLinha,tecAba,tecPadrao){
+  const erros=[];
+  const txt=x=>(x==null?"":String(x)).trim();
+  // Técnico: coluna da planilha > nome da aba > técnico escolhido no modal
+  let t=null;
+  const nomeTec=txt(v.tec);
+  if(nomeTec){ t=impAcharTec(nomeTec); if(!t) erros.push(`técnico "${nomeTec}" não cadastrado`); }
+  else t=tecAba||tecPadrao;
+  if(!t&&!nomeTec) erros.push("sem técnico");
+
+  const data=impData(v.data);
+  if(data==="") erros.push("sem data"); else if(data===null) erros.push(`data inválida (${txt(v.data)})`);
+  const dataConserto=impData(v.dataConserto);
+  if(dataConserto===null) erros.push(`data do conserto inválida (${txt(v.dataConserto)})`);
+  const aparelho=txt(v.aparelho);
+  if(!aparelho) erros.push("sem aparelho");
+
+  const num=(k,rot)=>{ const n=impNum(v[k]); if(isNaN(n)||n<0){erros.push(`${rot} inválido (${txt(v[k])})`);return 0;} return Math.round(n*100)/100; };
+  const mo=num("maoDeObra","valor do conserto");
+  const p1=num("peca1valor","valor da peça 1"), p2=num("peca2valor","valor da peça 2"), p3=num("peca3valor","valor da peça 3");
+
+  let iss=null;
+  if(txt(v.iss)!==""){ const n=impNum(v.iss); if(isNaN(n)||n<0||n>100) erros.push(`ISS inválido (${txt(v.iss)})`); else iss=n; }
+  else if(issCab!=null) iss=issCab;
+
+  const canc=impNorm(v.cancelado);
+  const e={
+    tecId:t?t.id:"", tecNome:t?t.name:nomeTec, data:data||"", os:txt(v.os), aparelho, defeito:txt(v.defeito),
+    maoDeObra:mo,
+    peca1nome:txt(v.peca1nome), peca1valor:p1,
+    peca2nome:txt(v.peca2nome), peca2valor:p2,
+    peca3nome:txt(v.peca3nome), peca3valor:p3,
+    obs:txt(v.obs), dataConserto:dataConserto||"",
+    cancelado:["sim","s","x","1","true","cancelado"].includes(canc),
+    issPercent:iss
+  };
+  return {aba, numLinha, e, status:erros.length?"erro":"ok", motivo:erros.join("; ")};
+}
+
+// Mesma regra do lançamento: O.S. numérica não pode repetir. Também evita importar duas vezes o mesmo serviço.
+function marcarDuplicadasImport(linhas){
+  const chave=e=>[e.tecId,e.data,impNorm(e.aparelho),impNorm(e.os),Number(e.maoDeObra||0).toFixed(2),impNorm(e.defeito)].join("|");
+  const existentes=new Set(SERVICOS.map(chave));
+  const osUsadas=new Map(SERVICOS.map(s=>[String(s.os||"").trim(),s]));
+  const vistas=new Set(), osPlanilha=new Set();
+  linhas.forEach(l=>{
+    if(l.status!=="ok") return;
+    const e=l.e, k=chave(e), os=e.os;
+    if(existentes.has(k)){ l.status="dup"; l.motivo="já existe no sistema"; return; }
+    if(vistas.has(k)){ l.status="dup"; l.motivo="repetido na planilha"; return; }
+    if(/^\d+$/.test(os)){
+      const s=osUsadas.get(os);
+      if(s){ l.status="dup"; l.motivo=`O.S. ${os} já usada (${s.tecNome}, ${fmtDt(s.data)})`; return; }
+      if(osPlanilha.has(os)){ l.status="dup"; l.motivo=`O.S. ${os} repetida na planilha`; return; }
+      osPlanilha.add(os);
+    }
+    vistas.add(k);
+  });
+}
+
+function renderPreviaImport(abas){
+  const L=IMP_LINHAS;
+  const nOk=L.filter(l=>l.status==="ok").length, nDup=L.filter(l=>l.status==="dup").length, nErr=L.filter(l=>l.status==="erro").length;
+  const btn=el("imp-btn");
+  if(L.length===0){
+    el("imp-msg").textContent='Nenhum serviço encontrado. A planilha precisa ter uma linha de cabeçalho com pelo menos as colunas "Data" e "Aparelho".';
+    el("imp-msg").className="alert-err";
+    el("imp-resumo").innerHTML=""; el("imp-tabela").innerHTML="";
+    btn.disabled=true; btn.textContent="Importar";
+    return;
+  }
+  el("imp-msg").textContent=`Abas lidas: ${abas.join(", ")}`;
+  el("imp-msg").className="";
+  const chip=(cor,txt)=>`<span style="border:1px solid ${cor};color:${cor};border-radius:20px;padding:3px 12px;font-size:12px;font-weight:700;">${txt}</span>`;
+  const totalMo=L.filter(l=>l.status==="ok").reduce((a,l)=>a+l.e.maoDeObra,0);
+  el("imp-resumo").innerHTML=
+    chip("var(--success)",`✓ ${nOk} para importar (${fmt(totalMo)})`)+
+    (nDup?chip("#e6b000",`⚠ ${nDup} já existem / repetidos`):"")+
+    (nErr?chip("var(--danger)",`✕ ${nErr} com erro`):"");
+  // Erros e duplicados primeiro, para ficarem visíveis
+  const ordem={erro:0,dup:1,ok:2};
+  const vis=[...L].sort((a,b)=>ordem[a.status]-ordem[b.status]).slice(0,IMP_MOSTRAR);
+  const cor={ok:"var(--success)",dup:"#e6b000",erro:"var(--danger)"};
+  const rot={ok:"OK",dup:"Ignorado",erro:"Erro"};
+  const td='style="padding:5px 8px;border-bottom:1px solid var(--border);white-space:nowrap;"';
+  el("imp-tabela").innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:12px;">
+    <thead><tr style="color:var(--muted);text-align:left;">
+      <th ${td}>Linha</th><th ${td}>Situação</th><th ${td}>Técnico</th><th ${td}>Data</th><th ${td}>O.S.</th><th ${td}>Aparelho</th><th ${td}>Conserto</th><th ${td}>Peças</th><th ${td}>Cancelado</th>
+    </tr></thead>
+    <tbody>${vis.map(l=>{const e=l.e;return `<tr>
+      <td ${td}>${escHtml((abas.length>1?l.aba+" · ":"")+l.numLinha)}</td>
+      <td ${td}><span style="color:${cor[l.status]};font-weight:700;">${rot[l.status]}</span>${l.motivo?`<div style="color:var(--muted);white-space:normal;max-width:260px;">${escHtml(l.motivo)}</div>`:""}</td>
+      <td ${td}>${escHtml(e.tecNome||"—")}</td>
+      <td ${td}>${e.data?fmtDt(e.data):"—"}</td>
+      <td ${td}>${escHtml(e.os||"—")}</td>
+      <td ${td}>${escHtml(e.aparelho||"—")}</td>
+      <td ${td}>${fmt(e.maoDeObra)}</td>
+      <td ${td}>${fmt(totalPecas(e))}</td>
+      <td ${td}>${e.cancelado?"Sim":""}</td>
+    </tr>`;}).join("")}</tbody></table>
+    ${L.length>IMP_MOSTRAR?`<div style="color:var(--muted);font-size:12px;margin-top:6px;">Mostrando ${IMP_MOSTRAR} de ${L.length} linhas.</div>`:""}`;
+  btn.disabled=nOk===0;
+  btn.textContent=nOk?`Importar ${nOk} serviço${nOk!==1?"s":""}`:"Nada para importar";
+}
+
+async function confirmarImportar(){
+  const lista=IMP_LINHAS.filter(l=>l.status==="ok");
+  if(!lista.length) return;
+  const btn=el("imp-btn");
+  btn.disabled=true; el("imp-arquivo").disabled=true;
+  let feitos=0, erro="";
+  const base=Date.now();
+  try{
+    for(let i=0;i<lista.length;i+=50){
+      const lote=lista.slice(i,i+50).map((l,j)=>rowServico({...l.e,criadoEm:base+i+j}));
+      btn.textContent=`Importando... ${feitos}/${lista.length}`;
+      const r=await sbFetch("/rest/v1/servicos",{method:"POST",prefer:"return=representation",body:JSON.stringify(lote)});
+      if(!Array.isArray(r)||r.length!==lote.length){ erro=msgErroBanco(r); break; }
+      feitos+=r.length;
+    }
+  }catch(e){ console.error(e); erro="sem conexão com o servidor"; }
+  el("imp-arquivo").disabled=false;
+  await atualizarDados();
+  if(erro){
+    el("imp-msg").textContent=`${feitos} de ${lista.length} serviços importados. A importação parou: ${erro}. Escolha o arquivo de novo para importar o restante (o que já entrou aparece como "já existe").`;
+    el("imp-msg").className="alert-err";
+    btn.textContent="Importar"; btn.disabled=true;
+    return;
+  }
+  IMP_LINHAS=[];
+  el("imp-resumo").innerHTML=""; el("imp-tabela").innerHTML="";
+  el("imp-msg").textContent=`✓ ${feitos} serviço${feitos!==1?"s":""} importado${feitos!==1?"s":""}.`;
+  el("imp-msg").className="alert-ok";
+  btn.textContent="Fechar"; btn.disabled=false; btn.onclick=fecharImportar;
+  el("imp-arquivo").value="";
+}
+
+// Planilha modelo com as colunas aceitas na importação
+function baixarModeloImportar(){
+  comXLSX(()=>{
+    const cab=["Tecnico","Cancelado","Data","Aparelho","Descricao","O.S.","Valor do Conserto",
+      "Valor Peca 1","Nome Peca 1","Valor Peca 2","Nome Peca 2","Valor Peca 3","Nome Peca 3",
+      "Observacoes","ISS (%)","Data do Conserto"];
+    const ws=XLSX.utils.aoa_to_sheet([cab]);
+    ws["!cols"]=[{wch:14},{wch:10},{wch:12},{wch:16},{wch:36},{wch:10},{wch:16},{wch:12},{wch:22},{wch:12},{wch:22},{wch:12},{wch:22},{wch:30},{wch:8},{wch:16}];
+    cab.forEach((_,c)=>{ const a=XLSX.utils.encode_cell({r:0,c}); ws[a].s={font:{bold:true,color:{rgb:"FFFFFFFF"}},fill:{patternType:"solid",fgColor:{rgb:"FF010440"}},alignment:{horizontal:"center"}}; });
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,ws,"Todos os Servicos");
+    XLSX.writeFile(wb,"Toledo_modelo_importacao.xlsx",{cellStyles:true});
+  });
 }
 
 // Recarrega lista de aparelhos quando a aba volta ao foco (gestor pode ter adicionado itens)
