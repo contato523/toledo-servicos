@@ -1562,6 +1562,38 @@ function opcaoExtraDe(s){
 }
 function isOpcaoExtra(s){ return opcaoExtraDe(s)!==null; }
 
+function perfilDoTecnico(tecId){
+  const u=USERS.find(u=>u.id===tecId);
+  return u?u.profile||"tec":"tec";
+}
+
+// Conserto de técnico/atendimento de até R$ 80: o valor fica integralmente com o técnico.
+// Opções do gerenciador (Atendimento, Extra, Gorjeta e outras) não entram nesta regra.
+function isIntegralTecnico(s){
+  if(perfilDoTecnico(s.tecId)!=="tec_at") return false;
+  const ext=OPCOES_EXTRAS.map(o=>String(o).toLowerCase().trim());
+  const cands=[aparelhoBase(s.aparelho), s.aparelho, s.defeito].map(v=>String(v||"").toLowerCase().trim());
+  if(cands.some(c=>c&&ext.includes(c))) return false;
+  return (s.maoDeObra||0)<=80;
+}
+
+// Linha do cabeçalho com os totais dos consertos integrais para o técnico (mesmas regras da primeira linha)
+function htmlTotaisIntegrais(lista){
+  if(!lista.length) return "";
+  const ativos=lista.filter(s=>!s.cancelado), canc=lista.length-ativos.length;
+  const mo=ativos.reduce((a,s)=>a+(s.maoDeObra||0),0);
+  const pcs=lista.reduce((a,s)=>a+totalPecas(s),0);
+  const qtdP=ativos.reduce((a,s)=>a+(s.peca1nome?1:0)+(s.peca2nome?1:0)+(s.peca3nome?1:0),0);
+  const rec=lista.reduce((a,s)=>a+calcReceber(s,"tec_at"),0);
+  return `<div style="margin-top:6px;">⭐ Integral p/ técnico (${lista.length}):
+    &nbsp;Valor do Conserto: <span style="color:var(--success);font-weight:700;">${fmt(mo)}</span>
+    &nbsp;Peças: <span style="font-weight:700;">${fmt(pcs)}</span>
+    &nbsp;📦 ${ativos.length} aparelho${ativos.length!==1?"s":""} consertado${ativos.length!==1?"s":""}
+    ${canc>0?`&nbsp;<span style="color:var(--danger);">❌ ${canc} cancelado${canc!==1?"s":""}</span>`:""}
+    &nbsp;🔩 ${qtdP} peça${qtdP!==1?"s":""} usada${qtdP!==1?"s":""}
+    &nbsp;<span style="color:var(--accent);font-weight:700;">💰 A Receber: ${fmt(rec)}</span></div>`;
+}
+
 // Linha do cabeçalho com os totais de Atendimento, Extra e Gorjeta (somente serviços não cancelados)
 function htmlTotaisExtras(lista){
   const grupos={};
@@ -1582,20 +1614,23 @@ function htmlTotaisExtras(lista){
 function renderTabela(){
   renderKpis(); renderChart(); renderChartReceber(); renderChartPecas(); renderChartIss(); renderLiqReceber(); renderChartAparelho();
   const filtrados=getFiltrados();
+  // Consertos de até R$ 80 dos técnicos/atendimento (integrais para o técnico) ficam só na linha própria
+  const integrais=filtrados.filter(isIntegralTecnico);
+  const semIntegrais=filtrados.filter(s=>!isIntegralTecnico(s));
   // Atendimento, Extra e Gorjeta ficam fora do contador, dos aparelhos consertados, do valor do conserto e do A Receber
-  const filtradosSemExtras=filtrados.filter(s=>!isOpcaoExtra(s));
+  const filtradosSemExtras=semIntegrais.filter(s=>!isOpcaoExtra(s));
   el("tab-count").textContent=filtradosSemExtras.length;
   // Totais do resumo: valor do conserto só dos ativos; peças e A Receber incluem os cancelados
-  const filtradosAtivosAdm=filtrados.filter(s=>!s.cancelado);
+  const filtradosAtivosAdm=semIntegrais.filter(s=>!s.cancelado);
   const ativosSemExtras=filtradosSemExtras.filter(s=>!s.cancelado);
   const mo=ativosSemExtras.reduce((a,s)=>a+s.maoDeObra,0);
-  const pcs=filtrados.reduce((a,s)=>a+totalPecas(s),0);
+  const pcs=semIntegrais.reduce((a,s)=>a+totalPecas(s),0);
   const totalRec=filtradosSemExtras.reduce((a,s)=>{
     const tUser=USERS.find(u=>u.id===s.tecId);
     const profile=tUser?tUser.profile||"tec":"tec";
     return a+calcReceber(s,profile);
   },0);
-  const filtradosCanceladosAdm=filtrados.filter(s=>s.cancelado);
+  const filtradosCanceladosAdm=semIntegrais.filter(s=>s.cancelado);
   const qtdPecasAdm=filtradosAtivosAdm.reduce((a,s)=>{if(s.peca1nome)a++;if(s.peca2nome)a++;if(s.peca3nome)a++;return a;},0);
   el("tab-totais").innerHTML=`Valor do Conserto: <span style="color:var(--success);font-weight:700;">${fmt(mo)}</span>
     &nbsp;Peças: <span style="font-weight:700;">${fmt(pcs)}</span>
@@ -1603,6 +1638,7 @@ function renderTabela(){
     ${filtradosCanceladosAdm.length>0?`&nbsp;<span style="color:var(--danger);">❌ ${filtradosCanceladosAdm.length} cancelado${filtradosCanceladosAdm.length!==1?"s":""}</span>`:""}
     &nbsp;🔩 ${qtdPecasAdm} peça${qtdPecasAdm!==1?"s":""} usada${qtdPecasAdm!==1?"s":""}
     &nbsp;<span style="color:var(--accent);font-weight:700;">💰 A Receber: ${fmt(totalRec)}</span>
+    ${htmlTotaisIntegrais(integrais)}
     ${htmlTotaisExtras(filtrados)}
 `;
 
