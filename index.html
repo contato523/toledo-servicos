@@ -464,7 +464,6 @@ tbody tr:hover td{background:#ffffff05;}
       <button class="btn btn-ghost" onclick="showView('historico')">📜 Histórico</button>
       <span class="tb-sep"></span>
       <button class="btn btn-outline-muted" onclick="abrirConfiguracoes()">⚙️ Configurações</button>
-      <button class="btn btn-outline-muted" onclick="editarSenhaGestor()">🔑 Minha senha</button>
     </div>
 
     <!-- Resumo -->
@@ -945,6 +944,11 @@ tbody tr:hover td{background:#ffffff05;}
         <button class="btn btn-accent" onclick="salvarConfig()">Salvar</button>
         <button class="btn btn-outline-muted" onclick="fecharConfig()">Fechar</button>
       </div>
+      <div style="border-top:1px solid var(--line);margin-top:20px;padding-top:18px;">
+        <div style="font-weight:600;font-size:14px;margin-bottom:4px;">Minha senha</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">Senha de acesso do gestor.</div>
+        <button class="btn btn-ghost" onclick="fecharConfig();editarSenhaGestor();">🔑 Alterar minha senha</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1344,7 +1348,7 @@ function editarMeusDados(){
 }
 
 function meusSrvs(){
-  return SERVICOS.filter(s=>s.tecId===ME.id).sort((a,b)=>b.criadoEm-a.criadoEm);
+  return SERVICOS.filter(s=>s.tecId===ME.id).sort(ordemCronologica);
 }
 
 function limparFiltroTec(){
@@ -1709,6 +1713,11 @@ function valorFiltro(v){
   return isNaN(n)?null:n;
 }
 
+// Ordem das listas: data do serviço mais recente primeiro; no mesmo dia, o último lançado primeiro
+function ordemCronologica(a,b){
+  return String(b.data||"").localeCompare(String(a.data||"")) || (b.criadoEm||0)-(a.criadoEm||0);
+}
+
 function getFiltrados(){
   const ft=el("fil-tec").value, fa=el("fil-ap").value,
     fi=el("fil-ini").value, ff=el("fil-fim").value;
@@ -1726,7 +1735,7 @@ function getFiltrados(){
     if(ff&&s.data>ff)return false;
     if(buscaOs&&!String(s.os||"").toLowerCase().includes(buscaOs))return false;
     return true;
-  }).sort((a,b)=>b.criadoEm-a.criadoEm);
+  }).sort(ordemCronologica);
 }
 
 function getIntervalo(){
